@@ -1,0 +1,12 @@
+{
+    "data-root": "/home/docker-data",
+    "features": {
+        "containerd-snapshotter": false
+    },
+    "runtimes": {
+        "nvidia": {
+            "args": [],
+            "path": "nvidia-container-runtime"
+        }
+    }
+}

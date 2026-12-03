@@ -1,0 +1,477 @@
+% Short paper: reparto ponderado de datos en Distributed Ranges (mhp)
+% Formato ACM sigconf, en español. Compilar: latexmk -pdf main.tex
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage[spanish,es-noshorthands,es-nodecimaldot]{babel}
+\setlength{\emergencystretch}{2em} % evita líneas que se salen del margen
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xspace}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\floatname{algorithm}{Algoritmo}
+\algrenewcommand\algorithmicrequire{\textbf{Entrada:}}
+\algrenewcommand\algorithmicreturn{\textbf{devolver}}
+\algrenewcommand\algorithmicfor{\textbf{para}}
+\algrenewcommand\algorithmicdo{\textbf{hacer}}
+\algrenewcommand\algorithmicwhile{\textbf{mientras}}
+\algrenewcommand\algorithmicif{\textbf{si}}
+\algrenewcommand\algorithmicthen{\textbf{entonces}}
+\algrenewcommand\algorithmicend{\textbf{fin}}
+
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\setcopyright{none}
+
+\newcommand{\dr}{Distributed Ranges\xspace}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\lstset{basicstyle=\ttfamily\scriptsize, columns=fullflexible, frame=tb,
+        framerule=0.4pt, aboveskip=4pt, belowskip=2pt, xleftmargin=2pt,
+        keepspaces=true, commentstyle=\color{black!55},
+        language=C++, morekeywords={auto}}
+
+\begin{document}
+
+\title{Reparto ponderado de datos en Distributed Ranges\\para procesadores híbridos}
+
+\author{José Calizaya}
+\author{Sergio Calcina}
+\author{Esdras Amado}
+\author{Anthony Condorios}
+\affiliation{%
+  \institution{Universidad Nacional de San Agustín}
+  \city{Arequipa}
+  \country{Perú}}
+
+\renewcommand{\shortauthors}{Calizaya, Calcina, Amado y Condorios}
+
+\begin{abstract}
+\dr es un modelo de C++ para estructuras de datos distribuidas cuyo runtime
+multiproceso (mhp) reparte cada vector en segmentos iguales, uno por proceso
+MPI. En procesadores híbridos, con núcleos de alto rendimiento (P) y de
+eficiencia (E), ese reparto hace que los procesos en núcleos E determinen el
+tiempo total: en un Intel Core i7-13700F, usar 16 núcleos resultó más lento que
+usar solo los 8 núcleos P. Proponemos un reparto ponderado dentro de la
+biblioteca: una calibración corta mide la velocidad de cada proceso, el vector
+distribuido crea segmentos proporcionales a esa velocidad y traduce índices
+globales con búsqueda binaria, sin cambiar los algoritmos ni las aplicaciones.
+Con 16 procesos, el reparto ponderado supera al uniforme en los seis benchmarks
+evaluados (hasta 2.31$\times$ en un kernel de cómputo) y reduce el desbalance de
+carga de 58\,\% a 1.2\,\%. Frente a usar solo los núcleos P, gana en cómputo
+(+15\,\%) pero no en los benchmarks limitados por memoria, donde el ancho de
+banda compartido fija el límite. Observamos además que en estos últimos la
+velocidad medida depende del propio reparto, por lo que una calibración
+individual balancea mejor que una colectiva. El código está disponible en
+\url{https://github.com/SergioCalcinaMuchica/distributed-ranges-hibridos}.
+\end{abstract}
+
+\keywords{Distributed Ranges, MPI, procesadores híbridos, núcleos P y E,
+balanceo de carga estático, C++}
+
+\maketitle
+
+%======================================================================
+\section{Introducción}
+%======================================================================
+\dr~\cite{brock2024dr} extiende los \emph{ranges} de C++20 con el concepto de
+segmentación: un rango distribuido expone en qué memoria vive cada parte de sus
+datos, y los algoritmos genéricos (\code{for\_each}, \code{reduce},
+\code{inclusive\_scan}, \code{sort}) trabajan segmento por segmento. Su runtime
+multiproceso, mhp, crea un proceso MPI por \emph{memory locale} y reparte cada
+\code{distributed\_vector} de $n$ elementos en $p$ segmentos de
+$\lceil n/p\rceil$. Esa decisión es correcta para el hardware homogéneo del
+paper original (12 tiles de GPU idénticas), pero no para los procesadores
+híbridos actuales, que combinan núcleos P rápidos con núcleos E más lentos en
+un mismo chip y ya son comunes en equipos de escritorio y portátiles.
+
+En una réplica a escala del paper sobre un Intel Core i7-13700F (8 núcleos P y
+8 E) observamos que agregar núcleos E empeora el resultado. La
+Fig.~\ref{fig:escalado} lo muestra: con el reparto uniforme, el speedup de un
+kernel de cómputo crece hasta 6.96 con los 8 núcleos P y cae a 2.24 al sumar solo
+dos núcleos E; Stream Triad y Dot Product caen de forma parecida. Con segmentos
+iguales, los procesos en núcleos P terminan antes y esperan a los de núcleos E, y
+el tiempo total lo fija el más lento. Con el reparto ponderado que proponemos, el
+speedup sigue creciendo hasta 8.03 con 16 procesos.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figs/escalado.pdf}
+  \caption{Speedup de mhp frente a 1 proceso al agregar procesos: primero los 8
+  núcleos P y luego los E (fondo azul). Mediana de 3 repeticiones.}
+  \label{fig:escalado}
+\end{figure}
+
+Este trabajo aporta:
+\begin{itemize}
+  \item un reparto ponderado para el vector distribuido de mhp, con segmentos
+        proporcionales a la velocidad medida de cada proceso y transparente para
+        los algoritmos existentes;
+  \item una calibración colectiva e individual, con kernels de memoria y de
+        cómputo, activable sin modificar las aplicaciones;
+  \item una evaluación con tres repeticiones completas que separa los benchmarks
+        limitados por memoria de los limitados por cómputo y compara contra la
+        alternativa trivial de usar solo los núcleos P.
+\end{itemize}
+%======================================================================
+\section{Trabajos relacionados}\label{sec:rel}
+%======================================================================
+\paragraph{Procesadores híbridos.} Galante y Oyamada~\cite{galante2025pin}
+estudian el \emph{pinning} de hilos OpenMP en un Intel i9-14900K y describen el
+problema que abordamos: si el trabajo se reparte por igual, los núcleos P
+terminan mucho antes que los E, quedan ociosos y el tiempo lo fijan los hilos
+más lentos; dejan el balanceo de carga entre núcleos heterogéneos como trabajo
+futuro. También observan que la frecuencia baja cuando hay más núcleos activos.
+E-Mapper~\cite{smejkal2024emapper} es un gestor de recursos para Linux que
+decide en qué núcleos y con cuántos hilos corre cada aplicación; argumenta que el
+sistema operativo no aprovecha la heterogeneidad porque le falta información de
+la aplicación, y observa que en aplicaciones limitadas por memoria la diferencia
+entre tipos de núcleo puede ser despreciable.
+
+\paragraph{Balanceo de carga estático.} Vainer et al.~\cite{vainer2026rainbow}
+reparten el trabajo de una aplicación MPI según la velocidad de cada proceso,
+medida con un benchmark corto al inicio ($w_i = 1/t_i$), y reducen el
+desbalance de 32--52\,\% a menos de 6\,\% en un clúster que incluye nodos con
+núcleos P y E; reconocen que sus pesos estáticos no capturan la contención de
+recursos. Las alternativas dinámicas, como la planificación \code{dynamic} o
+\code{guided} de OpenMP, se adaptan durante la ejecución, pero requieren
+coordinación continua y no encajan con el modelo SPMD de mhp, donde cada proceso
+es dueño de su segmento.
+
+\paragraph{Nuestra posición.} Llevamos el balanceo estático de Vainer et al. a
+la estructura de datos de una biblioteca genérica: cualquier algoritmo de mhp que
+use el vector distribuido se beneficia sin cambiar su código, incluidos los
+limitados por memoria. Los propios autores de \dr señalan que exponer la
+distribución de los datos permite aplicar balanceo de carga, pero no lo
+implementan~\cite{brock2024dr}.
+
+%======================================================================
+\section{Diseño}\label{sec:dis}
+%======================================================================
+\paragraph{Tamaños de segmento.} Dados los pesos $w_i$ de los $p$ procesos, el
+proceso $i$ recibe
+\begin{equation}
+  r_i = N \cdot \frac{w_i}{\sum_{j} w_j}
+\end{equation}
+elementos, redondeados hacia abajo a un múltiplo de la granularidad del vector y
+con un mínimo de una unidad, para que no haya segmentos vacíos. Las unidades
+sobrantes se asignan a los procesos más rápidos, como en~\cite{vainer2026rainbow}.
+Todos los procesos calculan los mismos tamaños a partir de los tiempos reunidos
+con \code{MPI\_Allgather}, así que no hace falta un proceso coordinador. El
+Algoritmo~\ref{alg:reparto} resume el cálculo.
+
+\begin{algorithm}[t]
+  \caption{Tamaños de segmento a partir de los pesos}
+  \label{alg:reparto}
+  \small
+  \begin{algorithmic}[1]
+    \Require $N$ elementos, granularidad $g$, pesos $w_0,\dots,w_{p-1}$
+    \State $U \gets N/g$ \Comment{unidades a repartir}
+    \If{$U < p$} \Return reparto uniforme \EndIf
+    \For{$i \gets 0$ \textbf{hasta} $p-1$}
+      \State $u_i \gets \max\bigl(1, \lfloor U\, w_i / \textstyle\sum_j w_j \rfloor\bigr)$
+    \EndFor
+    \State ordenar los procesos de mayor a menor peso
+    \While{$\sum_i u_i < U$} \Comment{sobrantes a los más rápidos}
+      \State $u_k \gets u_k + 1$ para el siguiente $k$ en ese orden
+    \EndWhile
+    \While{$\sum_i u_i > U$} \Comment{exceso por el mínimo de 1}
+      \State $u_k \gets u_k - 1$ para el siguiente $k$ más lento con $u_k > 1$
+    \EndWhile
+    \State \Return $r_i = g\,u_i$ y desplazamientos $o_0 = 0$, $o_{i+1} = o_i + r_i$
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize]
+    \def\W{6.6}
+    % reparto uniforme: 16 segmentos iguales
+    \node[anchor=east] at (-0.05,0.95) {uniforme};
+    \foreach \i in {0,...,15} {
+      \pgfmathsetmacro{\x}{\i*\W/16}
+      \ifnum\i<8 \def\c{blue!45}\else\def\c{orange!55}\fi
+      \fill[\c] (\x,0.75) rectangle ++(\W/16-0.02,0.4);
+    }
+    % reparto ponderado: P 9.9 %, E 2.7 %
+    \node[anchor=east] at (-0.05,0.25) {ponderado};
+    \foreach \i in {0,...,15} {
+      \ifnum\i<8
+        \pgfmathsetmacro{\x}{\i*0.099*\W}\pgfmathsetmacro{\w}{0.099*\W}\def\c{blue!45}
+      \else
+        \pgfmathsetmacro{\x}{8*0.099*\W+(\i-8)*0.0275*\W}\pgfmathsetmacro{\w}{0.0275*\W}\def\c{orange!55}
+      \fi
+      \fill[\c] (\x,0.05) rectangle ++(\w-0.02,0.4);
+    }
+    % desplazamientos
+    \draw[->,thin] (0.02,-0.05) -- (0.02,0.05);
+    \node[below] at (0.02,-0.03) {$o_0$};
+    \draw[->,thin] ({0.099*\W},-0.05) -- ({0.099*\W},0.05);
+    \node[below] at ({0.099*\W},-0.03) {$o_1$};
+    \draw[->,thin] ({8*0.099*\W},-0.05) -- ({8*0.099*\W},0.05);
+    \node[below] at ({8*0.099*\W},-0.03) {$o_8$};
+    \node[below] at ({\W-0.1},-0.03) {$o_{16}=N$};
+    % leyenda
+    \fill[blue!45] (0.2,1.35) rectangle ++(0.25,0.15);
+    \node[anchor=west] at (0.5,1.42) {segmento en núcleo P};
+    \fill[orange!55] (3.2,1.35) rectangle ++(0.25,0.15);
+    \node[anchor=west] at (3.5,1.42) {segmento en núcleo E};
+  \end{tikzpicture}
+  \caption{Reparto uniforme frente a ponderado de un vector entre 16 procesos
+  (8 en núcleos P y 8 en núcleos E), con los pesos de la calibración de
+  cómputo. Un índice global se ubica por búsqueda binaria sobre los
+  desplazamientos $o_i$.}
+  \label{fig:diseno}
+\end{figure}
+
+\paragraph{Segmentos variables e índice global.} El tamaño único
+\code{segment\_\allowbreak{}size\_} se reemplaza por un arreglo de desplazamientos
+$o_0 = 0$, $o_{i+1} = o_i + r_i$ (Fig.~\ref{fig:diseno}). Cada proceso reserva su
+ventana MPI con su propio tamaño. Un índice global $k$ se traduce a (segmento,
+posición) con búsqueda binaria (\code{std::\allowbreak{}upper\_\allowbreak{}bound}) sobre los
+desplazamientos, en $O(\log p)$, en lugar de la división $k / \lceil n/p\rceil$.
+Los algoritmos no cambian, porque recorren \code{segments()} y consultan el
+tamaño de cada segmento; dos vectores creados con los mismos pesos quedan
+alineados y pueden combinarse con \code{zip}.
+
+\paragraph{Calibración.} \code{calibrate\_weights()} ejecuta un kernel corto en
+cada proceso y devuelve $w_i = 1/\tilde t_i$, con $\tilde t_i$ la mediana de 7
+repeticiones. Hay dos kernels: \emph{memoria} (triad sobre 3 buffers de
+$2^{22}$ \code{float}, 48\,MB, mayor que la caché L3) y \emph{cómputo} (64 FMA
+dependientes por elemento sobre $2^{20}$ \code{float}), y dos modos:
+\emph{colectivo}, en el que todos los procesos miden a la vez y compiten por el
+bus de memoria, e \emph{individual}, en el que miden uno a la vez.
+
+\paragraph{Uso.} Los pesos pueden pasarse al crear cada vector o fijarse como
+valor por defecto. La variable de entorno \code{DR\_WEIGHTS}
+(\code{calibrate}, \code{calibrate-individual} o una lista de pesos) se lee en
+\code{mp::init()}, de modo que los benchmarks del repositorio corren sin
+modificaciones:
+\begin{lstlisting}
+auto w = dr::mp::calibrate_weights(dr::mp::calib_kernel::compute);
+dr::mp::distributed_vector<float> a(n, dr::mp::distribution().weights(w));
+dr::mp::distributed_vector<float> b(n, dr::mp::distribution().weights(w));
+// los algoritmos no cambian
+auto dot = dr::mp::reduce(dr::mp::views::zip(a, b)
+                          | dr::mp::views::transform(mul));
+\end{lstlisting}
+
+\paragraph{Alcance y cambios en la biblioteca.} Los vectores con halo (stencil)
+y las matrices densas y dispersas conservan el reparto uniforme mediante una
+opción \code{distribution().uniform()}. Las pruebas revelaron que \code{sort}
+redistribuía los datos ordenados suponiendo $\lceil n/p\rceil$ elementos por
+proceso y desplazándolos entre vecinos; lo reemplazamos por una redistribución
+general con \code{MPI\_Alltoallv} hacia el tamaño real de cada segmento. Las 269
+pruebas unitarias de mhp siguen pasando con el reparto uniforme (1--4 procesos),
+y con pesos forzados pasan las 191 dentro del alcance, salvo dos que asumen la
+forma del reparto uniforme (una de ellas también falla con el reparto original y
+8 procesos).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figs/speedup.pdf}
+  \caption{Speedup frente a 1 proceso en un núcleo P (más alto es mejor).
+  Mediana de 3 rondas; las barras de error muestran el rango.}
+  \label{fig:speedup}
+\end{figure*}
+
+%======================================================================
+\section{Metodología experimental}\label{sec:met}
+%======================================================================
+\paragraph{Entorno.} Intel Core i7-13700F (8 núcleos P y 8 E, un nodo NUMA),
+30\,GB de RAM DDR, Ubuntu 22.04 en un contenedor Docker, Intel MPI 2021.10 e
+icpx 2023.2.1 con \code{-O3 -march=native}. Usamos un proceso por núcleo físico,
+fijado con \code{taskset}: los ranks 0--7 en núcleos P y los 8--15 en núcleos E,
+porque Intel MPI ignoró su propia fijación de procesos dentro del contenedor.
+
+\paragraph{Benchmarks.} Los benchmarks de mhp del repositorio
+oficial~\cite{drrepo}, que generan la Fig.~2 de~\cite{brock2024dr}: Stream
+Triad, Dot Product, Reduce, Inclusive Scan y Black Scholes, todos limitados por
+memoria. Agregamos un kernel de cómputo (\code{for\_each} con 64 FMA
+dependientes por elemento) para separar ambos efectos. Usamos vectores de
+$2^{27}$ elementos (512\,MB por vector \code{float}), muy por encima de la caché
+L3 de 30\,MB.
+
+\paragraph{Configuraciones.} C1: 16 procesos con reparto uniforme (el problema).
+C2: 8 procesos solo en núcleos P, uniforme (la alternativa trivial). C3 y C3':
+16 procesos con calibración colectiva usando el kernel de memoria y el de
+cómputo, respectivamente. C4: 16 procesos con calibración individual (memoria).
+Como referencia del speedup, 1 proceso en un núcleo P.
+
+\paragraph{Métricas y procedimiento.} Medimos el tiempo por iteración con Google
+Benchmark: 20 iteraciones fijas por repetición (iguales en todos los procesos
+para evitar bloqueos en las operaciones colectivas) y 5 repeticiones, de las que
+tomamos la mediana. Repetimos el experimento completo 3 veces y reportamos la
+mediana entre rondas, con el rango mínimo--máximo como barras de error. El
+desbalance se mide como en~\cite{vainer2026rainbow},
+\begin{equation}
+  \lambda = \left(\frac{L_{\max}}{L_{\mathrm{avg}}} - 1\right)\cdot 100,
+\end{equation}
+en porcentaje, con $L_i$ el tiempo de cómputo local de cada proceso medido con
+todos los procesos activos. La corrección se verificó con la opción
+\code{--check} de los benchmarks y con las pruebas unitarias. La variación entre
+las 5 repeticiones de una corrida fue pequeña (coeficiente de variación mediano
+de 0.3\,\%, máximo 3.1\,\%).
+
+\paragraph{Reproducibilidad.} El entorno completo se construye con un
+\code{Dockerfile} (CUDA 12.0, oneAPI 2023.2 y el repositorio de \dr con oneDPL
+fijado al commit que usaba el propio proyecto). Un script ejecuta las seis
+configuraciones, mide el desbalance con un programa propio que cronometra el
+cómputo local de cada proceso y guarda los resultados en JSON; otro genera las
+figuras y tablas de este trabajo. De cada archivo modificado de la biblioteca se
+conserva el original para compararlo. El código, los datos y
+los scripts están disponibles en
+\url{https://github.com/SergioCalcinaMuchica/distributed-ranges-hibridos}.
+
+%======================================================================
+\section{Resultados}\label{sec:res}
+%======================================================================
+
+\begin{table}[t]
+  \caption{Tiempo por iteración (ms) con $2^{27}$ elementos; mediana de 3
+  rondas. En negrita, el menor tiempo de cada fila.}
+  \label{tab:tiempos}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Benchmark & 1 proc. & C1 & C2 & C3 & C3' & C4 \\
+    \midrule
+    Stream Triad   &   59.8 &  37.9 &  \textbf{31.2} &  36.2 &  34.6 &  35.4 \\
+    Dot Product    &  122.5 &  48.4 &  \textbf{39.6} &  46.1 &  40.3 &  41.0 \\
+    Reduce         &   21.9 &  10.2 &   \textbf{9.9} &  10.2 &  10.1 &  10.0 \\
+    Inclusive Scan &   94.0 &  70.1 &  \textbf{60.5} &  67.3 &  64.4 &  64.9 \\
+    Black Scholes  &   82.0 &  65.8 &  \textbf{62.3} &  66.5 &  63.6 &  63.8 \\
+    Cómputo        & 1161.4 & 345.5 & 172.2 & 263.2 & \textbf{149.7} & 189.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Frente al reparto uniforme.} Con 16 procesos, el reparto ponderado
+calibrado con el kernel de cómputo (C3') es más rápido que el uniforme (C1) en
+los seis benchmarks (Tabla~\ref{tab:tiempos}, Fig.~\ref{fig:speedup}):
++131\,\% en cómputo (345.5 frente a 149.7\,ms, 2.31$\times$), +20\,\% en Dot
+Product, +9\,\% en Stream Triad e Inclusive Scan, +3\,\% en Black Scholes y
++1\,\% en Reduce. La calibración individual (C4) logra mejoras parecidas en los
+benchmarks de memoria (+3 a +19\,\%) y +83\,\% en cómputo.
+
+\paragraph{Frente a usar solo los núcleos P\@.} En cómputo, 16 procesos
+ponderados superan a 8 procesos P (149.7 frente a 172.2\,ms, +15\,\%): los
+núcleos E aportan trabajo útil en lugar de retrasar a los demás. En los cinco
+benchmarks limitados por memoria, C3' tarda entre 2 y 11\,\% más que C2
+(Tabla~\ref{tab:tiempos}): el reparto ponderado recupera la mayor parte de la pérdida de C1, pero el
+bus de memoria, que se satura con unos 4 procesos, no ofrece más ancho de banda
+al sumar núcleos E, en línea con lo observado por E-Mapper~\cite{smejkal2024emapper}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figs/desbalance.pdf}
+  \caption{Desbalance $\lambda$ entre procesos (más bajo es mejor). Mediana de
+  3 rondas; las barras de error muestran el rango.}
+  \label{fig:desbalance}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figs/por_proceso.pdf}
+  \caption{Tiempo de cómputo local de cada proceso con 16 procesos. Con el
+  reparto uniforme, los procesos en núcleos E (fondo azul) tardan más y el resto
+  los espera; con el reparto ponderado, todos terminan casi a la vez.}
+  \label{fig:proceso}
+\end{figure}
+
+\paragraph{Desbalance.} El reparto uniforme deja un desbalance de 23\,\% en
+triad, 29\,\% en reduce y 58\,\% en cómputo (Fig.~\ref{fig:desbalance}). La
+Fig.~\ref{fig:proceso} muestra la causa: en cómputo, cada proceso en un núcleo E
+tarda 3.6 veces más que uno en núcleo P. Con el reparto ponderado adecuado, el
+desbalance baja a 1.2\,\% en cómputo (C3') y a 4.4 y 3.8\,\% en triad y reduce
+(C4), por debajo del 6\,\% reportado por Vainer et al.~\cite{vainer2026rainbow}.
+Con 8 procesos homogéneos (C2) el desbalance es de 1\,\%.
+
+\begin{table}[t]
+  \caption{Pesos calibrados: parte de los datos que recibe cada proceso en un
+  núcleo P y en uno E (16 procesos), y tiempo de calibración. Mediana de 3
+  rondas.}
+  \label{tab:pesos}
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{llrrrr}
+    \toprule
+    Config. & Calibración & Parte P & Parte E & P/E & Tiempo \\
+    \midrule
+    C1 & ninguna (uniforme)   & 6.25\,\% & 6.25\,\% & 1.00 & -- \\
+    C3 & colectiva, memoria   & 7.7\,\%  & 4.8\,\%  & 1.60 & 190\,ms \\
+    C3' & colectiva, cómputo  & 9.9\,\%  & 2.7\,\%  & 3.67 & 307\,ms \\
+    C4 & individual, memoria  & 9.0\,\%  & 3.5\,\%  & 2.57 & 442\,ms \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Pesos calibrados y costos.} La Tabla~\ref{tab:pesos} muestra cuánto
+se desplaza el trabajo hacia los núcleos P según la calibración: de 1.60 veces
+la parte de un núcleo E con la calibración colectiva de memoria a 3.67 veces con
+la de cómputo. Los pesos fueron estables entre rondas (rango de la razón P/E
+menor a $\pm$5\,\%). La calibración tarda entre 0.19 y 0.44\,s, una sola vez al
+iniciar. Con pesos iguales, la versión con segmentos variables rinde igual que la
+original (diferencia mediana entre $-0.2$ y $+0.1$\,\% según el benchmark), así
+que la búsqueda binaria no tiene un costo apreciable.
+
+%======================================================================
+\section{Discusión}\label{sec:disc}
+%======================================================================
+\paragraph{El kernel de calibración importa.} La calibración colectiva de memoria
+(C3) es la que menos mejora: asigna a los núcleos P solo 1.6 veces la parte de
+los E y deja un desbalance de 10 a 39\,\%. La de cómputo (C3') desplaza más
+trabajo hacia los P y resultó la más rápida en los seis benchmarks, incluso en
+los de memoria.
+
+\paragraph{Colectiva frente a individual.} Contra nuestra hipótesis inicial, en
+los kernels de memoria la calibración individual (C4) dejó menos desbalance que la
+colectiva (4.4 frente a 10.4\,\% en triad; 3.8 frente a 15.2\,\% en reduce). Una
+explicación consistente con los datos es que, cuando el recurso limitante es
+compartido, la velocidad de un proceso depende del propio reparto: con menos
+datos, los núcleos E terminan antes y liberan el bus para los P, algo que una
+medición con reparto uniforme no captura. En cómputo, donde cada núcleo trabaja
+de forma independiente, la calibración colectiva sí es la adecuada ($\lambda$ de
+1.2\,\% frente a 18.2\,\%). En la práctica, conviene calibrar con un kernel
+parecido a la carga real y, para cargas de memoria, preferir la calibración
+individual o una corrección posterior.
+
+\paragraph{Cuándo conviene.} Si la aplicación está limitada por cómputo, usar
+todos los núcleos con reparto ponderado es la mejor opción. Si está limitada por
+memoria, el reparto ponderado evita la pérdida del reparto uniforme pero no
+supera a usar solo los núcleos P, que además libera los núcleos E para otras
+tareas.
+
+\paragraph{Generalización.} El mecanismo no depende de Intel: solo supone que
+los procesos tienen velocidades distintas y estables, como en Arm big.LITTLE o en
+los procesadores AMD que combinan núcleos completos y compactos. La razón P/E
+cambia con la carga (1.6 a 3.7 en este equipo), por lo que los pesos deben
+calibrarse en cada máquina y para cada tipo de carga, y no fijarse a priori por
+tipo de núcleo.
+
+\paragraph{Limitaciones.} La evaluación usa un único procesador híbrido y vectores
+de un solo tamaño. Los pesos son estáticos y no se adaptan a cambios de
+frecuencia durante la ejecución, una limitación que también reconocen Vainer et
+al.~\cite{vainer2026rainbow}. Los vectores con halo y las matrices quedan fuera
+del alcance.
+
+%======================================================================
+\section{Conclusiones y trabajo futuro}
+%======================================================================
+Un reparto ponderado dentro de la estructura de datos permite que todos los
+algoritmos de mhp aprovechen un procesador híbrido sin modificarse, con un costo
+despreciable. Con 16 procesos siempre supera al reparto uniforme (hasta
+2.31$\times$) y, cuando el cómputo domina, también a usar solo los núcleos P;
+cuando domina el ancho de banda de memoria, recupera casi toda la pérdida pero no
+supera ese límite. Como trabajo futuro proponemos un segundo paso de calibración
+que reajuste los pesos con los tiempos medidos bajo el primer reparto, extender el
+reparto a vectores con halo y a matrices, y evaluarlo en otros procesadores
+híbridos y en combinaciones de CPU y GPU.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs}
+
+\end{document}

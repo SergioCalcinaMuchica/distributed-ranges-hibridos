@@ -1,0 +1,43 @@
+# Compilaciones (se regeneran con docker/build.sh)
+build-cpu/
+build-cpu-original/
+build-cuda/
+
+# Caché de pip/matplotlib dentro del contenedor
+.home/
+
+# Logs de ejecución
+logs/
+
+# Binarios compilados sueltos
+analysis/desbalance
+tests/weighted_smoke
+tests/subrange_check
+tests/dpl_reduce
+*.o
+
+# Exploración preliminar (no forma parte del trabajo reportado)
+analysis/piloto
+analysis/piloto_desbalance.cpp
+results/piloto/
+
+# Resultados descartados / intermedios
+results/mp-cpu.failed/
+results/propuesta/r0/
+figures/propuesta/
+analysis/plot_propuesta.py
+
+# Archivos generados de LaTeX y paquetes
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/paper_overleaf.zip
+paper.zip
+
+# Python
+__pycache__/
+*.pyc

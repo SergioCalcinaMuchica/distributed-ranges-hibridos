@@ -1,0 +1,3 @@
+DR_WEIGHTS=calibrate, calibración 189.5 ms, parte de cada proceso: 0.078 0.078 0.079 0.077 0.075 0.073 0.080 0.077 0.048 0.048 0.048 0.048 0.048 0.048 0.048 0.048
+DR_WEIGHTS=calibrate, calibración 294.0 ms, parte de cada proceso: 0.098 0.098 0.098 0.098 0.098 0.098 0.098 0.098 0.027 0.027 0.027 0.027 0.027 0.027 0.027 0.027
+DR_WEIGHTS=calibrate-individual, calibración 438.3 ms, parte de cada proceso: 0.091 0.092 0.091 0.090 0.090 0.090 0.089 0.089 0.036 0.035 0.035 0.035 0.035 0.035 0.035 0.034
